@@ -1,16 +1,244 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="es">
 <head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Document</title>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Taller PDF</title>
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400;12..96,600;12..96,800&display=swap" rel="stylesheet">
+<style>
+:root{--c:#3b5bdb;--tinta:#17203f}
+*{box-sizing:border-box}
+body{margin:0;font-family:'Bricolage Grotesque',system-ui,sans-serif;color:var(--tinta);background:var(--c);min-height:100vh;padding:24px 14px;transition:background .3s}
+main{max-width:860px;margin:auto}
+h1{color:#fff;font-size:clamp(2.4rem,9vw,4.5rem);font-weight:800;margin:0;line-height:1}
+header p{color:#fff;margin:6px 0 22px}
+nav{display:flex;flex-wrap:wrap;gap:4px;align-items:flex-end}
+nav button{border:0;border-radius:12px 12px 0 0;padding:10px 14px;background:var(--t);color:#fff;font:600 .95rem inherit;font-family:inherit;cursor:pointer}
+nav button[aria-selected=true]{background:#fff;color:var(--tinta);padding-bottom:16px}
+section{background:#fff;border-radius:0 14px 14px 14px;padding:clamp(16px,4vw,32px);box-shadow:8px 8px 0 #0003}
+h2{margin:0 0 4px;font-size:1.6rem}
+.zona{display:block;width:100%;margin:18px 0;padding:36px 12px;border:3px dashed var(--c);border-radius:12px;background:color-mix(in srgb,var(--c) 8%,#fff);text-align:center;font-weight:600;cursor:pointer}
+.zona.sobre{background:color-mix(in srgb,var(--c) 25%,#fff)}
+ol{padding:0;list-style:none}
+li{display:flex;gap:6px;align-items:center;padding:8px 0;border-bottom:1px solid #dde}
+li span{flex:1;overflow-wrap:anywhere}
+li button{border:1px solid #ccd;background:#fff;border-radius:6px;width:34px;height:34px;cursor:pointer}
+label{display:inline-flex;flex-direction:column;gap:4px;margin:0 16px 14px 0;font-weight:600}
+input,select{font:inherit;padding:8px;border:2px solid #ccd;border-radius:8px;max-width:100%}
+#ir{display:block;width:100%;padding:15px;border:0;border-radius:10px;background:var(--c);color:#fff;font:800 1.15rem inherit;font-family:inherit;cursor:pointer}
+#ir:disabled{opacity:.45;cursor:default}
+:focus-visible{outline:3px solid #ffd43b;outline-offset:2px}
+progress{width:100%;accent-color:var(--c);margin-top:14px}
+#estado{font-weight:600;white-space:pre-line}
+</style>
 </head>
 <body>
-    <input type="text" id="horas" title="introduzca las horas que quiere tener encendido su pc"><button id="calcular">calcular</button><button id="reiniciar">reset</button><br>
-<div id="contenedor"></div>
+<main>
+<header><h1>Taller PDF</h1><p>Tus archivos se procesan en este equipo y no se suben a ningún servidor.</p></header>
+<nav role="tablist"></nav>
+<section>
+  <h2 id="titulo"></h2><div id="ayuda"></div>
+  <button class="zona" id="zona"></button>
+  <input type="file" id="selector" multiple hidden>
+  <ol id="lista"></ol>
+  <div id="opciones"></div>
+  <button id="ir" disabled></button>
+  <progress id="barra" max="1" value="0" hidden></progress>
+  <p id="estado" aria-live="polite"></p>
+</section>
+</main>
 
+<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf-lib/1.17.1/pdf-lib.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+const {PDFDocument} = window.PDFLib || {};
+if (window.pdfjsLib) pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
 
-<script type="text/javascript" src="calculadora.js"></script>
+const sel = (id, texto, ops) => `<label>${texto}<select id="${id}">${ops.map(([v,t]) => `<option value="${v}">${t}</option>`).join('')}</select></label>`;
+const base = n => n.replace(/\.[^.]+$/, '');
+const abrir = async f => PDFDocument.load(await f.arrayBuffer());
+const leer = async f => pdfjsLib.getDocument({data: await f.arrayBuffer(), isEvalSupported: false}).promise;
+const avance = (i, n) => { $('barra').value = i / n; $('estado').textContent = `Procesando ${i} de ${n}…`; };
+const pausa = ms => new Promise(r => setTimeout(r, ms));
 
+function bajar(datos, nombre, tipo = 'application/pdf') {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([datos], {type: tipo}));
+  a.download = nombre;
+  document.body.append(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 30000);
+}
+// Añade al ZIP sin sobrescribir nombres repetidos
+function meter(zip, nombre, datos) {
+  let n = nombre, i = 2;
+  while (zip.files[n]) n = nombre.replace(/(\.[^.]+)$/, ` (${i++})$1`);
+  zip.file(n, datos);
+}
+const bajarZip = async (zip, nombre) => bajar(await zip.generateAsync({type:'blob'}), nombre, 'application/zip');
+
+const T = {
+ dividir: {tab:'Dividir', color:'#3b5bdb', titulo:'Dividir un PDF', ayuda:'Elige cuántas páginas tendrá cada parte.', acepta:'.pdf', uno:true, boton:'Dividir PDF',
+  opciones: '<label>Páginas por parte<input id="num" type="number" min="1" value="1"></label>' + sel('salida','Descargar como',[['zip','Un ZIP'],['sueltos','PDF sueltos']]),
+  async hacer([f]) {
+    const doc = await abrir(f), total = doc.getPageCount(), n = Math.floor(+$('num').value);
+    if (!(n >= 1)) throw Error('Indica al menos 1 página por parte.');
+    const zip = new JSZip(), suelto = $('salida').value === 'sueltos';
+    for (let i = 0; i < total; i += n) {
+      const nuevo = await PDFDocument.create();
+      const idx = [...Array(Math.min(n, total - i))].map((_, j) => i + j);
+      (await nuevo.copyPages(doc, idx)).forEach(p => nuevo.addPage(p));
+      const nombre = `${base(f.name)}_${i+1}${idx.length > 1 ? '-' + (i+idx.length) : ''}.pdf`;
+      const bytes = await nuevo.save();
+      if (suelto) { bajar(bytes, nombre); await pausa(400); } else zip.file(nombre, bytes);
+      avance(i + idx.length, total);
+    }
+    if (!suelto) await bajarZip(zip, `${base(f.name)}_dividido.zip`);
+  }},
+ unir: {tab:'Unir', color:'#087f5b', titulo:'Unir PDF y fotos', ayuda:'Ordénalos con las flechas. Puedes mezclar PDF, JPG y PNG.', acepta:'.pdf,.jpg,.jpeg,.png', boton:'Unir en un PDF',
+  opciones: '<label>Nombre del resultado<input id="nombre" placeholder="primerarchivo_FIRMADO"></label>' + sel('giro','Hoja para las fotos',[['v','A4 vertical'],['h','A4 horizontal']]),
+  async hacer(fs) {
+    const out = await PDFDocument.create();
+    const [W, H] = $('giro').value === 'h' ? [841.89, 595.28] : [595.28, 841.89];
+    for (const [i, f] of fs.entries()) {
+      if (/\.pdf$/i.test(f.name)) {
+        const d = await abrir(f);
+        (await out.copyPages(d, d.getPageIndices())).forEach(p => out.addPage(p));
+      } else {
+        const bmp = await createImageBitmap(f, {imageOrientation:'from-image'});
+        const c = document.createElement('canvas'); c.width = bmp.width; c.height = bmp.height;
+        const x = c.getContext('2d'); x.fillStyle = '#fff'; x.fillRect(0,0,c.width,c.height); x.drawImage(bmp,0,0);
+        const img = await out.embedJpg(c.toDataURL('image/jpeg', .92));
+        const s = img.scaleToFit(W - 40, H - 40);
+        out.addPage([W, H]).drawImage(img, {x:(W-s.width)/2, y:(H-s.height)/2, ...s});
+      }
+      avance(i + 1, fs.length);
+    }
+    bajar(await out.save(), ($('nombre').value.trim().replace(/\.pdf$/i,'') || base(fs[0].name) + '_FIRMADO') + '.pdf');
+  }},
+ firmar: {tab:'Firmado por lotes', color:'#c2255c', titulo:'Firmado por lotes', ayuda:'Carga los PDF (o un ZIP) y elige la hoja de firma. Se añade su primera página a cada documento.', acepta:'.pdf,.zip', boton:'Firmar todos',
+  opciones: '<label>Hoja de firma (PDF)<input id="hoja" type="file" accept=".pdf"></label>' + sel('donde','Colocar la hoja',[['2','Como segunda página'],['fin','Al final']]),
+  async hacer(fs) {
+    const h = $('hoja').files[0];
+    if (!h) throw Error('Falta elegir la hoja de firma.');
+    const firma = await abrir(h), docs = [];
+    for (const f of fs) {
+      if (/\.zip$/i.test(f.name)) {
+        const z = await JSZip.loadAsync(f);
+        Object.values(z.files).filter(e => !e.dir && /\.pdf$/i.test(e.name) && !e.name.startsWith('__MACOSX'))
+          .forEach(e => docs.push({name: e.name, arrayBuffer: () => e.async('arraybuffer')}));
+      } else docs.push(f);
+    }
+    if (!docs.length) throw Error('No hay ningún PDF para firmar.');
+    const zip = new JSZip(), fallos = [];
+    for (const [i, f] of docs.entries()) {
+      try {
+        const d = await abrir(f), [p] = await d.copyPages(firma, [0]);
+        d.insertPage($('donde').value === '2' ? 1 : d.getPageCount(), p);
+        meter(zip, base(f.name) + '_FIRMADO.pdf', await d.save());
+      } catch { fallos.push(f.name); }
+      avance(i + 1, docs.length);
+    }
+    if (fallos.length < docs.length) await bajarZip(zip, 'firmados.zip');
+    if (fallos.length) return `Firmados: ${docs.length - fallos.length}. No se pudieron abrir:\n${fallos.join('\n')}`;
+  }},
+ jpg: {tab:'PDF a JPG', color:'#d9480f', titulo:'Convertir PDF a imágenes', ayuda:'Cada página se guarda como un JPG dentro de un ZIP.', acepta:'.pdf', uno:true, boton:'Convertir a JPG',
+  opciones: sel('escala','Resolución',[['2','Alta'],['1','Normal'],['3','Máxima']]),
+  async hacer([f]) {
+    const pdf = await leer(f), zip = new JSZip();
+    for (let i = 1; i <= pdf.numPages; i++) {
+      const page = await pdf.getPage(i), viewport = page.getViewport({scale: +$('escala').value});
+      const c = document.createElement('canvas'); c.width = viewport.width; c.height = viewport.height;
+      await page.render({canvasContext: c.getContext('2d'), viewport}).promise;
+      zip.file(`pagina_${i}.jpg`, c.toDataURL('image/jpeg', .92).split(',')[1], {base64:true});
+      avance(i, pdf.numPages);
+    }
+    await bajarZip(zip, `${base(f.name)}_imagenes.zip`);
+  }},
+ excel: {tab:'PDF a Excel', color:'#5f3dc4', titulo:'Convertir PDF a Excel', ayuda:'Una hoja por página, con una línea de texto por fila. No sirve para PDF escaneados.', acepta:'.pdf', uno:true, boton:'Convertir a Excel', opciones:'',
+  async hacer([f]) {
+    const pdf = await leer(f), libro = XLSX.utils.book_new();
+    for (let i = 1; i <= pdf.numPages; i++) {
+      const {items} = await (await pdf.getPage(i)).getTextContent();
+      const filas = []; let linea = '', y;
+      for (const it of items) {
+        if (y !== undefined && Math.abs(y - it.transform[5]) > 5) { filas.push([linea.trim()]); linea = ''; }
+        linea += it.str + ' '; y = it.transform[5];
+      }
+      if (linea) filas.push([linea.trim()]);
+      XLSX.utils.book_append_sheet(libro, XLSX.utils.aoa_to_sheet(filas), `Página ${i}`);
+      avance(i, pdf.numPages);
+    }
+    XLSX.writeFile(libro, base(f.name) + '.xlsx');
+  }}
+};
+
+let actual, archivos = [], ocupado = false;
+
+function pintar() {
+  $('lista').replaceChildren(...archivos.map((f, i) => {
+    const li = document.createElement('li'), s = document.createElement('span');
+    s.textContent = f.name; li.append(s);
+    for (const [txt, etiqueta, fn] of [
+      ['↑','Subir', () => i && archivos.splice(i-1, 0, ...archivos.splice(i,1))],
+      ['↓','Bajar', () => archivos.splice(i+1, 0, ...archivos.splice(i,1))],
+      ['✕','Quitar', () => archivos.splice(i,1)]]) {
+      const b = document.createElement('button');
+      b.textContent = txt; b.ariaLabel = `${etiqueta} ${f.name}`;
+      b.onclick = () => { if (!ocupado) { fn(); pintar(); } };
+      li.append(b);
+    }
+    return li;
+  }));
+  $('ir').disabled = ocupado || !archivos.length;
+}
+function anadir(nuevos) {
+  if (ocupado) return;
+  const t = T[actual], ok = [...nuevos].filter(f => t.acepta.split(',').some(e => f.name.toLowerCase().endsWith(e)));
+  archivos = t.uno ? (ok.length ? [ok[0]] : archivos) : archivos.concat(ok);
+  $('estado').textContent = ok.length < nuevos.length ? 'Algunos archivos no son de un tipo admitido.' : '';
+  pintar();
+}
+function elegir(k) {
+  if (ocupado) return;
+  actual = k; archivos = [];
+  const t = T[k];
+  document.documentElement.style.setProperty('--c', t.color);
+  $('titulo').textContent = t.titulo; $('ayuda').textContent = t.ayuda;
+  $('zona').textContent = `Arrastra aquí ${t.uno ? 'tu archivo' : 'tus archivos'} o pulsa para elegir`;
+  $('selector').accept = t.acepta; $('selector').multiple = !t.uno;
+  $('opciones').innerHTML = t.opciones; $('ir').textContent = t.boton;
+  $('estado').textContent = ''; $('barra').hidden = true;
+  document.querySelectorAll('nav button').forEach(b => b.ariaSelected = b.dataset.k === k);
+  pintar();
+}
+
+for (const [k, t] of Object.entries(T)) {
+  const b = document.createElement('button');
+  b.textContent = t.tab; b.dataset.k = k; b.role = 'tab';
+  b.style.setProperty('--t', `color-mix(in srgb, ${t.color} 70%, #000)`);
+  b.onclick = () => elegir(k);
+  document.querySelector('nav').append(b);
+}
+$('zona').onclick = () => $('selector').click();
+$('selector').onchange = e => { anadir(e.target.files); e.target.value = ''; };
+addEventListener('dragover', e => { e.preventDefault(); $('zona').classList.add('sobre'); });
+addEventListener('dragleave', e => { if (!e.relatedTarget) $('zona').classList.remove('sobre'); });
+addEventListener('drop', e => { e.preventDefault(); $('zona').classList.remove('sobre'); anadir(e.dataTransfer.files); });
+
+$('ir').onclick = async () => {
+  ocupado = true; pintar();
+  $('barra').hidden = false; $('barra').value = 0; $('estado').textContent = 'Procesando…';
+  try {
+    $('estado').textContent = await T[actual].hacer(archivos) || 'Listo. Revisa tus descargas.';
+  } catch (e) {
+    $('estado').textContent = /encrypt|password/i.test(e.message) ? 'El PDF está protegido. Quita la protección y vuelve a intentarlo.' : 'No se pudo completar: ' + e.message;
+  }
+  ocupado = false; pintar();
+};
+elegir('dividir');
+</script>
 </body>
 </html>
